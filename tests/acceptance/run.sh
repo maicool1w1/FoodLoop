@@ -41,20 +41,22 @@ DON=$(curl -s -XPOST $GW/donaciones -H "$J" -H "Authorization: Bearer $FUND" -d 
 A=$(curl -s -XPATCH $GW/donaciones/$DON/aprobacion -H "$J" -H "Authorization: Bearer $REST" -d '{"aprobado":true}' | jq -r .estado)
 [ "$A" = "APROBADA" ] && ok "donación aprobada" || fail "aprobación"
 
-echo "== PA-03 Concurrencia: 30 reservas simultáneas sobre 10 unidades (3 consumidores) =="
+echo "== PA-03 Concurrencia: 32 reservas simultáneas sobre 10 unidades (4 consumidores) =="
 EC=$(curl -s -XPOST $GW/excedentes -H "$J" -H "Authorization: Bearer $REST" -d "{\"nombre\":\"Postre\",\"categoria\":\"otros\",\"cantidad\":10,\"destino\":\"venta\",\"precioOriginal\":8000,\"precioDescuento\":4000,\"horaLimite\":\"$HL\"}" | jq -r .id)
 for c in 1 2 3 4; do reg "cc$c$ts@foodloop.co" "C$c" consumidor; done
-R=$( for c in 1 2 3 4; do T=$(login "cc$c$ts@foodloop.co" Clave12345); for i in $(seq 1 8); do curl -s -o /dev/null -w "%{http_code}\n" -XPOST $GW/reservas -H "$J" -H "Authorization: Bearer $T" -H "Idempotency-Key: pa03-$c-$i-$ts" -d "{\"excedenteId\":\"$EC\",\"cantidad\":1}" & done; done; wait )
+R=$( for c in 1 2 3 4; do T=$(login "cc$c$ts@foodloop.co" "$TEST_PASSWORD"); for i in $(seq 1 8); do curl -s -o /dev/null -w "%{http_code}\n" -XPOST $GW/reservas -H "$J" -H "Authorization: Bearer $T" -H "Idempotency-Key: pa03-$c-$i-$ts" -d "{\"excedenteId\":\"$EC\",\"cantidad\":1}" & done; done; wait )
 echo "$R" | sort | uniq -c
 DISP=$(curl -s $GW/excedentes/$EC/disponibilidad -H "Authorization: Bearer $REST" | jq -r .disponible)
-[ "$DISP" = "0" ] && [ "$(echo "$R" | grep -c 201)" -le 10 ] && ok "sin sobreventa (disponible=0)" || fail "disponible=$DISP"
+CREATED=$(echo "$R" | grep -c '^201$')
+BAD=$(echo "$R" | grep -Ev '^(201|409)$' | wc -l)
+[ "$DISP" = "0" ] && [ "$CREATED" -eq 10 ] && [ "$BAD" -eq 0 ] && ok "10 reservas aceptadas, sin sobreventa" || fail "disponible=$DISP; creadas=$CREATED; códigos inesperados=$BAD"
 
 echo "== PA-04 Idempotencia =="
 K="pa04-$ts"; EI=$(curl -s -XPOST $GW/excedentes -H "$J" -H "Authorization: Bearer $REST" -d "{\"nombre\":\"Sopa\",\"categoria\":\"preparados\",\"cantidad\":5,\"destino\":\"venta\",\"precioOriginal\":6000,\"precioDescuento\":3000,\"horaLimite\":\"$HL\"}" | jq -r .id)
-reg "idem$ts@foodloop.co" "Idem" consumidor; TI=$(login "idem$ts@foodloop.co" Clave12345)
+reg "idem$ts@foodloop.co" "Idem" consumidor; TI=$(login "idem$ts@foodloop.co" "$TEST_PASSWORD")
 A1=$(curl -s -XPOST $GW/reservas -H "$J" -H "Authorization: Bearer $TI" -H "Idempotency-Key: $K" -d "{\"excedenteId\":\"$EI\",\"cantidad\":1}" | jq -r .id)
 A2=$(curl -s -XPOST $GW/reservas -H "$J" -H "Authorization: Bearer $TI" -H "Idempotency-Key: $K" -d "{\"excedenteId\":\"$EI\",\"cantidad\":1}" | jq -r .id)
-[ "$A1" = "$A2" ] && ok "misma reserva ($A1)" || fail "duplicada"
+[ -n "$A1" ] && [ "$A1" = "$A2" ] && ok "misma reserva ($A1)" || fail "duplicada o respuesta inválida (1=$A1, 2=$A2)"
 
 echo "== PA-08 Seguridad =="
 S1=$(curl -s -o /dev/null -w "%{http_code}" -XPOST $GW/excedentes -H "$J" -d '{}')
