@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Prepare local-only test configuration
+        run: |
+          mkdir -p infra/keys
+          openssl genrsa -out infra/keys/jwt_private.pem 2048
+          openssl rsa -in infra/keys/jwt_private.pem -pubout -out infra/keys/jwt_public.pem
+          {
+            echo "POSTGRES_USER=postgres"
+            echo "POSTGRES_PASSWORD=ci-postgres-only"
+            echo "POSTGRES_DB=foodloop"
+            echo "USUARIOS_DB_PASSWORD=ci-usuarios-only"
+            echo "RESTAURANTES_DB_PASSWORD=ci-restaurantes-only"
+            echo "INVENTARIO_DB_PASSWORD=ci-inventario-only"
+            echo "DONACIONES_DB_PASSWORD=ci-donaciones-only"
+            echo "COMERCIALIZACION_DB_PASSWORD=ci-comercializacion-only"
+            echo "RESERVAS_DB_PASSWORD=ci-reservas-only"
+            echo "LOGISTICA_DB_PASSWORD=ci-logistica-only"
+            echo "NOTIFICACIONES_DB_PASSWORD=ci-notificaciones-only"
+            echo "REPORTES_DB_PASSWORD=ci-reportes-only"
+            echo "USUARIOS_DATABASE_URL=postgres://usuarios_user:ci-usuarios-only@postgres:5432/db_usuarios"
+            echo "RESTAURANTES_DATABASE_URL=postgres://restaurantes_user:ci-restaurantes-only@postgres:5432/db_restaurantes"
+            echo "INVENTARIO_DATABASE_URL=postgres://inventario_user:ci-inventario-only@postgres:5432/db_inventario"
+            echo "DONACIONES_DATABASE_URL=postgres://donaciones_user:ci-donaciones-only@postgres:5432/db_donaciones"
+            echo "COMERCIALIZACION_DATABASE_URL=postgres://comercializacion_user:ci-comercializacion-only@postgres:5432/db_comercializacion"
+            echo "RESERVAS_DATABASE_URL=postgres://reservas_user:ci-reservas-only@postgres:5432/db_reservas"
+            echo "LOGISTICA_DATABASE_URL=postgres://logistica_user:ci-logistica-only@postgres:5432/db_logistica"
+            echo "NOTIFICACIONES_DATABASE_URL=postgres://notificaciones_user:ci-notificaciones-only@postgres:5432/db_notificaciones"
+            echo "REPORTES_DATABASE_URL=postgres://reportes_user:ci-reportes-only@postgres:5432/db_reportes"
+            echo "RABBITMQ_DEFAULT_USER=ci-rabbit"
+            echo "RABBITMQ_DEFAULT_PASS=ci-rabbit-only"
+            echo "RABBITMQ_URL=amqp://ci-rabbit:ci-rabbit-only@rabbitmq:5672"
+            echo "INTERNAL_TOKEN=ci-internal-token-only"
+            echo "ADMIN_EMAIL=admin@foodloop.test"
+            echo "ADMIN_PASSWORD=ci-admin-password-only"
+            echo "GRAFANA_ADMIN_PASSWORD=ci-grafana-only"
+          } > .env
+      - name: Validate Compose and Nginx configuration
+        run: |
+          docker compose config --quiet
+          docker run --rm -v "$PWD/gateway/nginx.conf:/etc/nginx/nginx.conf:ro" nginx:1.27-alpine nginx -t
+      - name: Validate Prometheus rules
+        run: docker run --rm --entrypoint=/bin/promtool -v "$PWD/infra/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro" prom/prometheus:v2.54.1 check rules /etc/prometheus/alerts.yml
+      - name: Start services with PostgreSQL
+        run: docker compose up -d --build
+      - name: Wait for gateway readiness
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://localhost:8080/health/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose ps
+          docker compose logs --tail=100
+          exit 1
+      - name: Run acceptance and security checks
+        run: bash tests/acceptance/run.sh
+      - name: Validate Render Blueprint syntax
+        run: |
+          python -m pip install --quiet pyyaml
+          python -c "import yaml; yaml.safe_load(open('render.yaml', encoding='utf-8'))"
+      - name: Stop services
+        if: always()
+        run: docker compose down -v

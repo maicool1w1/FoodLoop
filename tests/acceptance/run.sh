@@ -4,7 +4,9 @@
 set -u
 GW=${GW:-http://localhost:8080/api/v1}
 J='Content-Type: application/json'
-ok() { echo "  [OK] $1"; }; fail() { echo "  [FALLA] $1"; }
+failures=0
+ok() { echo "  [OK] $1"; }
+fail() { echo "  [FALLA] $1"; failures=$((failures + 1)); }
 ts=$(date +%s)
 ADMIN_EMAIL=${ADMIN_EMAIL:?Set ADMIN_EMAIL in your local environment}
 ADMIN_PASSWORD=${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in your local environment}
@@ -57,8 +59,20 @@ A2=$(curl -s -XPOST $GW/reservas -H "$J" -H "Authorization: Bearer $TI" -H "Idem
 echo "== PA-08 Seguridad =="
 S1=$(curl -s -o /dev/null -w "%{http_code}" -XPOST $GW/excedentes -H "$J" -d '{}')
 S2=$(curl -s -o /dev/null -w "%{http_code}" -XPOST $GW/excedentes -H "$J" -H "Authorization: Bearer $CONS" -d '{}')
+S3=$(curl -s -o /dev/null -w "%{http_code}" "$GW/no-existe" -H "Authorization: Bearer $CONS")
+S4=$(curl -s -o /dev/null -w "%{http_code}" "$GW/restaurantes/00000000-0000-4000-8000-000000000000" -H "Authorization: Bearer $CONS")
 [ "$S1" = "401" ] && ok "sin token -> 401" || fail "sin token -> $S1"
 [ "$S2" = "403" ] && ok "rol consumidor -> 403" || fail "rol -> $S2"
+[ "$S3" = "404" ] && ok "recurso BFF inexistente -> 404" || fail "ruta inexistente -> $S3"
+[ "$S4" = "404" ] && ok "recurso del servicio inexistente -> 404" || fail "recurso inexistente -> $S4"
+
+echo "== PA-08b BFF compuesto y anti-BOLA =="
+VIEW1=$(curl -s "$GW/vista/mi-organizacion" -H "Authorization: Bearer $REST" | jq -r '.organizacion.id // empty')
+reg "rest2$ts@foodloop.co" "Restaurante Demo 2" restaurante
+REST2=$(login "rest2$ts@foodloop.co" "$TEST_PASSWORD")
+RID2=$(curl -s -XPOST $GW/restaurantes -H "$J" -H "Authorization: Bearer $REST2" -d '{"nombre":"Restaurante Demo 2","nit":"900123457","direccion":"Calle 27 # 13-19, Bogotá"}' | jq -r .id)
+VIEW2=$(curl -s "$GW/vista/mi-organizacion" -H "Authorization: Bearer $REST2" | jq -r '.organizacion.id // empty')
+[ "$VIEW1" = "$RID" ] && [ "$VIEW2" = "$RID2" ] && [ "$VIEW1" != "$VIEW2" ] && ok "cada token solo recibe su propia organización" || fail "vista compuesta devolvió organización incorrecta (1=$VIEW1, 2=$VIEW2)"
 
 echo "== PA-09 Rate limiting =="
 RL=$(for i in $(seq 1 30); do curl -s -o /dev/null -w "%{http_code}\n" -XPOST $GW/auth/login -H "$J" -d '{"correo":"x","clave":"y"}' & done; wait)
@@ -67,3 +81,8 @@ echo "$RL" | grep -q 429 && ok "429 al superar el límite" || fail "sin 429"
 echo
 echo "Escenarios manuales (ver README): PA-05 caída de inventario, PA-06 caída de notificaciones, PA-07 caída de RabbitMQ,"
 echo "PA-10 escalado y Consul, PA-11 cambio de configuración en caliente, PA-12 trazabilidad con correlation-id, PA-13 vencimiento."
+if [ "$failures" -ne 0 ]; then
+  echo "Fallaron $failures verificaciones."
+  exit 1
+fi
+echo "Todas las verificaciones automáticas pasaron."

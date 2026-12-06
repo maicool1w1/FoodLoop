@@ -73,9 +73,31 @@ Para las pruebas, exporta `ADMIN_EMAIL` y `ADMIN_PASSWORD` en la terminal y lueg
 | `GET /recogidas` · `GET /recogidas/:id/contacto` · `POST /recogidas/:id/confirmacion` | autenticado / restaurante |
 | `GET /notificaciones` · `PATCH /notificaciones/:id/leida` | autenticado |
 | `GET /reportes/impacto?desde=&hasta=` | admin / restaurante |
-| `GET /vista/excedente/:id` · `GET /vista/panel` (BFF, composición) | autenticado |
+| `GET /vista/excedente/:id` · `GET /vista/panel` · `GET /vista/mi-organizacion` (BFF, composición) | autenticado |
 
 Cada servicio expone además `/health/live`, `/health/ready` y `/metrics` (solo en la red interna).
+
+## Observabilidad y CI
+
+- Los servicios registran peticiones como JSON con `correlationId`, `trace_id` y `span_id`; el gateway crea o propaga `traceparent`. Los IDs de traza no se etiquetan en Prometheus para evitar alta cardinalidad.
+- Prometheus retiene 90 días y calcula disponibilidad (objetivo ≥ 99.5 % sin respuestas 5xx) y latencia (objetivo ≥ 95 % de solicitudes por debajo de 1 s) en ventanas móviles de 30 días. Las reglas y alertas están en `infra/prometheus/alerts.yml`; una ventana necesita acumular tráfico para ser representativa.
+- GitHub Actions levanta los servicios con PostgreSQL real, genera claves y credenciales efímeras solo durante el job y ejecuta `tests/acceptance/run.sh`. No requiere secretos de producción.
+
+## Despliegue mínimo en Render + Neon
+
+`render.yaml` define `foodloop-usuarios` y `foodloop-restaurantes` como servicios privados en Ohio y `foodloop-bff` como servicio web gratuito. El BFF público enruta las llamadas a los dos servicios mediante la red privada; los servicios core no exponen puertos públicos. En este perfil mínimo no se despliega Nginx, así que tampoco aplica el rate limit del gateway local. El BFF gratuito puede tardar cerca de un minuto en reanudarse después de estar inactivo.
+
+**Los dos servicios privados son recursos de pago** (plan inicial `0.5c-512mb` cada uno); revisa el precio vigente de Render antes de crear/sincronizar el Blueprint. La base de datos continúa en Neon y su URL se ingresa como variable secreta en Render.
+
+En Render, al sincronizar el Blueprint, completa los valores solicitados sin escribirlos en `render.yaml` ni en Git:
+
+1. `JWT_PUBLIC_KEY_BASE64` en el grupo `foodloop-shared`, y `JWT_PRIVATE_KEY_BASE64` solo en `foodloop-usuarios`. Genera un par nuevo para la nube y codifica cada PEM en Base64; no reutilices una clave publicada o de desarrollo.
+2. `DATABASE_URL` en cada servicio core con su cadena de conexión Neon correspondiente (`usuarios` y `restaurantes`, con SSL).
+3. `ADMIN_EMAIL` y `ADMIN_PASSWORD` en `foodloop-usuarios`.
+
+Render genera `INTERNAL_TOKEN` y lo comparte mediante el grupo de entorno. Los servicios escuchan en `PORT=10000`; el BFF tiene health check HTTP y Render comprueba por TCP los servicios privados. Docker Compose usa health checks de aplicación (`/health/ready`) para los servicios locales. En Render, `/metrics` requiere el token interno y no se publica al navegador.
+
+Este Blueprint es intencionalmente un **perfil mínimo de demostración**, no el despliegue completo: desactiva Consul y RabbitMQ, por lo que eventos/outbox quedan pendientes, y las rutas del BFF para los otros siete microservicios no estarán disponibles. Prometheus, Grafana y Loki se ejecutan en el perfil local de Docker Compose; para medir SLI/SLO en la nube hace falta desplegar/configurar un colector y almacenamiento de métricas adicionales.
 
 ## Escenarios de falla para la sustentación
 

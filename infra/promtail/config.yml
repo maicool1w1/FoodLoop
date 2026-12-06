@@ -9,5 +9,5 @@ scrape_configs:
         regex: '/(.*)'
         target_label: container
     pipeline_stages:
-      - json: { expressions: { service: service, correlationId: correlationId, level: level } }
+      - json: { expressions: { service: service, correlationId: correlationId, trace_id: trace_id, level: level } }
       - labels: { service: '', level: '' }

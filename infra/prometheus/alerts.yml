@@ -1,4 +1,31 @@
 groups:
+  - name: foodloop_sli
+    interval: 30s
+    rules:
+      - record: service:http_requests:rate5m
+        expr: sum by (service) (rate(http_request_duration_seconds_count[5m]))
+      - record: service:http_availability:ratio5m
+        expr: sum by (service) (rate(http_request_duration_seconds_count{status!~"5.."}[5m])) / service:http_requests:rate5m
+      - record: service:http_availability:ratio30d
+        expr: sum by (service) (increase(http_request_duration_seconds_count{status!~"5.."}[30d])) / sum by (service) (increase(http_request_duration_seconds_count[30d]))
+      - record: service:http_latency_under_1s:ratio5m
+        expr: sum by (service) (rate(http_request_duration_seconds_bucket{le="1"}[5m])) / service:http_requests:rate5m
+      - record: service:http_latency_under_1s:ratio30d
+        expr: sum by (service) (increase(http_request_duration_seconds_bucket{le="1"}[30d])) / sum by (service) (increase(http_request_duration_seconds_count[30d]))
+      - alert: DisponibilidadSLOBaja
+        expr: service:http_availability:ratio30d < 0.995
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "SLO de disponibilidad incumplido en {{ $labels.service }}"
+          description: "Menos del 99.5 % de las solicitudes durante los últimos 30 días no obtuvo respuesta 5xx."
+      - alert: LatenciaSLOBaja
+        expr: service:http_latency_under_1s:ratio30d < 0.95
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "SLO de latencia incumplido en {{ $labels.service }}"
+          description: "Menos del 95 % de las solicitudes terminó en menos de 1 segundo durante los últimos 30 días."
   - name: foodloop
     rules:
       - alert: TasaDeErroresAlta

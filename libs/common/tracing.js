@@ -1,17 +1,20 @@
-// Trazas distribuidas con OpenTelemetry -> Jaeger (OTLP HTTP). Si falla, el servicio arranca igual.
+// Trazas distribuidas con OpenTelemetry; la exportación OTLP es opcional.
 try {
-  if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
+  if (process.env.OTEL_ENABLED !== 'false') {
     const { NodeSDK } = require('@opentelemetry/sdk-node');
     const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node');
-    const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
-    const sdk = new NodeSDK({
+    const options = {
       serviceName: process.env.SERVICE_NAME || 'foodloop',
-      traceExporter: new OTLPTraceExporter({ url: `${process.env.OTEL_EXPORTER_OTLP_ENDPOINT}/v1/traces` }),
       instrumentations: [getNodeAutoInstrumentations({ '@opentelemetry/instrumentation-fs': { enabled: false } })],
-    });
+    };
+    if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
+      const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
+      options.traceExporter = new OTLPTraceExporter({ url: `${process.env.OTEL_EXPORTER_OTLP_ENDPOINT.replace(/\/+$/, '')}/v1/traces` });
+    }
+    const sdk = new NodeSDK(options);
     sdk.start();
     process.on('SIGTERM', () => sdk.shutdown().catch(() => {}));
   }
 } catch (e) {
-  console.error('[tracing] desactivado:', e.message);
+  console.error(JSON.stringify({ level: 'error', service: process.env.SERVICE_NAME || 'foodloop', msg: 'OpenTelemetry initialization failed', error: e.message }));
 }

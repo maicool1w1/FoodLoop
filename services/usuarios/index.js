@@ -1,13 +1,12 @@
 // usuarios: registro, login (JWT RS256), refresco, verificación para el gateway, perfiles y suspensión.
-const fs = require('fs');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { z } = require('zod');
-const { start, pool, tx, addEvent, requireAuth, HttpError, ah, env, requiredEnv, log, businessCounter, SERVICE } = require('../../libs/common');
+const { start, pool, tx, addEvent, requireAuth, HttpError, ah, requiredEnv, loadPem, log, businessCounter, SERVICE } = require('../../libs/common');
 
-const PRIVATE_KEY = fs.readFileSync(env('JWT_PRIVATE_KEY_PATH', '/keys/jwt_private.pem'));
-const PUBLIC_KEY = fs.readFileSync(env('JWT_PUBLIC_KEY_PATH', '/keys/jwt_public.pem'));
+const PRIVATE_KEY = loadPem('JWT_PRIVATE_KEY', 'JWT_PRIVATE_KEY_PATH', '/keys/jwt_private.pem');
+const PUBLIC_KEY = loadPem('JWT_PUBLIC_KEY', 'JWT_PUBLIC_KEY_PATH', '/keys/jwt_public.pem');
 const INTERNAL_TOKEN = requiredEnv('INTERNAL_TOKEN');
 const ROLES = ['restaurante', 'fundacion', 'consumidor'];
 

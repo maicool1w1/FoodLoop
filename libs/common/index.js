@@ -11,6 +11,7 @@ const { Pool } = require('pg');
 const amqp = require('amqplib');
 const CircuitBreaker = require('opossum');
 const crypto = require('crypto');
+const { trace } = require('@opentelemetry/api');
 
 const env = (k, d) => process.env[k] ?? d;
 const requiredEnv = (k) => {
@@ -18,12 +19,25 @@ const requiredEnv = (k) => {
   if (!value) throw new Error(`Missing required environment variable: ${k}`);
   return value;
 };
+function loadPem(envKey, pathKey, defaultPath) {
+  const encoded = process.env[`${envKey}_BASE64`];
+  if (encoded) {
+    const key = Buffer.from(encoded.replace(/\s/g, ''), 'base64');
+    if (!key.length) throw new Error(`Invalid base64 key in ${envKey}_BASE64`);
+    return key;
+  }
+  const pem = process.env[envKey];
+  if (pem) return Buffer.from(pem.replace(/\\n/g, '\n'));
+  return fs.readFileSync(env(pathKey, defaultPath));
+}
 const SERVICE = env('SERVICE_NAME', 'service');
 const log = pino({ base: { service: SERVICE }, level: env('LOG_LEVEL', 'info') });
 const EXCHANGE = 'foodloop.events';
 const CONSUL = env('CONSUL_URL', 'http://consul:8500');
 const INTERNAL_TOKEN = requiredEnv('INTERNAL_TOKEN');
-const RABBITMQ_URL = requiredEnv('RABBITMQ_URL');
+const BROKER_ENABLED = env('BROKER_ENABLED', 'true').toLowerCase() !== 'false';
+const CONSUL_ENABLED = env('CONSUL_ENABLED', 'true').toLowerCase() !== 'false';
+const RABBITMQ_URL = BROKER_ENABLED ? requiredEnv('RABBITMQ_URL') : null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class HttpError extends Error { constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; } }
@@ -36,8 +50,7 @@ const eventsCounter = new client.Counter({ name: 'events_total', help: 'Eventos 
 const businessCounter = new client.Counter({ name: 'business_operations_total', help: 'Operaciones de negocio', labelNames: ['service', 'operation'] });
 
 // ---------- JWT ----------
-let PUBLIC_KEY = null;
-try { PUBLIC_KEY = fs.readFileSync(env('JWT_PUBLIC_KEY_PATH', '/keys/jwt_public.pem')); } catch { log.warn('Sin clave pública JWT'); }
+const PUBLIC_KEY = loadPem('JWT_PUBLIC_KEY', 'JWT_PUBLIC_KEY_PATH', '/keys/jwt_public.pem');
 function verifyToken(token) { return jwt.verify(token, PUBLIC_KEY, { algorithms: ['RS256'], issuer: 'foodloop-usuarios' }); }
 function requireAuth(...roles) {
   return (req, _res, next) => {
@@ -58,7 +71,8 @@ function requireInternal(req, _res, next) {
 const BASE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS outbox (id UUID PRIMARY KEY, type TEXT NOT NULL, payload JSONB NOT NULL, created_at TIMESTAMPTZ DEFAULT now(), published_at TIMESTAMPTZ);
 CREATE TABLE IF NOT EXISTS processed_events (event_id UUID PRIMARY KEY, processed_at TIMESTAMPTZ DEFAULT now());`;
-const pool = new Pool({ connectionString: requiredEnv('DATABASE_URL'), max: Number(env('DB_POOL_MAX', 10)) });
+const databaseUrl = env('DATABASE_URL');
+const pool = databaseUrl ? new Pool({ connectionString: databaseUrl, max: Number(env('DB_POOL_MAX', 10)) }) : null;
 async function tx(fn) {
   const c = await pool.connect();
   try { await c.query('BEGIN'); const r = await fn(c); await c.query('COMMIT'); return r; }
@@ -74,6 +88,7 @@ async function addEvent(db, type, data, correlationId) {
 // ---------- RabbitMQ ----------
 let channel = null;
 async function connectBroker() {
+  if (!BROKER_ENABLED) return null;
   for (;;) {
     try {
       const conn = await amqp.connect(RABBITMQ_URL);
@@ -144,6 +159,7 @@ async function subscribe(handlers) {
 
 // ---------- Consul: registro, descubrimiento y configuración ----------
 async function registerConsul(port) {
+  if (!CONSUL_ENABLED) return;
   const id = `${SERVICE}-${env('HOSTNAME', 'local')}`;
   const host = env('SERVICE_HOST', env('HOSTNAME', SERVICE));
   const body = { ID: id, Name: SERVICE, Address: host, Port: port, Check: { HTTP: `http://${host}:${port}/health/ready`, Interval: '10s', Timeout: '3s', DeregisterCriticalServiceAfter: '1m' } };
@@ -157,18 +173,23 @@ async function registerConsul(port) {
 const discoveryCache = new Map();
 let rr = 0;
 async function resolve(name, fallbackPort) {
+  const configured = env(`SERVICE_URL_${name.toUpperCase()}`);
+  if (configured) return (configured.includes('://') ? configured : `http://${configured}`).replace(/\/+$/, '');
   const c = discoveryCache.get(name);
   if (c && Date.now() - c.at < 10000 && c.list.length) return c.list[rr++ % c.list.length];
-  try {
-    const r = await fetch(`${CONSUL}/v1/health/service/${name}?passing=true`, { signal: AbortSignal.timeout(1000) });
-    const list = (await r.json()).map((e) => `http://${e.Service.Address}:${e.Service.Port}`);
-    discoveryCache.set(name, { at: Date.now(), list });
-    if (list.length) return list[rr++ % list.length];
-  } catch {}
+  if (CONSUL_ENABLED) {
+    try {
+      const r = await fetch(`${CONSUL}/v1/health/service/${name}?passing=true`, { signal: AbortSignal.timeout(1000) });
+      const list = (await r.json()).map((e) => `http://${e.Service.Address}:${e.Service.Port}`);
+      discoveryCache.set(name, { at: Date.now(), list });
+      if (list.length) return list[rr++ % list.length];
+    } catch {}
+  }
   return `http://${name}:${fallbackPort}`; // respaldo: DNS de Docker
 }
 const configCache = new Map();
 async function config(key, def) {
+  if (!CONSUL_ENABLED) return def;
   const full = `foodloop/${key}`;
   const c = configCache.get(full);
   if (c && Date.now() - c.at < 30000) return c.v;
@@ -220,19 +241,40 @@ async function call(target, method, path, { body, headers = {}, req, retries = 2
 
 // ---------- Servicio ----------
 async function start({ port, schema = '', routes, events = {}, jobs = [], checkBroker = true, db = true }) {
+  if (db && !pool) throw new Error('Missing required environment variable: DATABASE_URL');
+  const listenPort = Number(env('PORT', port));
+  if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) throw new Error('PORT must be an integer between 1 and 65535');
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use((req, res, next) => { req.correlationId = req.headers['x-correlation-id'] || crypto.randomUUID(); res.setHeader('X-Correlation-Id', req.correlationId); next(); });
-  app.use(pinoHttp({ logger: log, customProps: (req) => ({ correlationId: req.correlationId }), autoLogging: { ignore: (req) => req.url.startsWith('/health') || req.url === '/metrics' } }));
+  app.use(pinoHttp({
+    logger: log,
+    customProps: (req) => {
+      const active = trace.getActiveSpan()?.spanContext();
+      const parent = String(req.headers.traceparent || '').match(/^[\da-f]{2}-([\da-f]{32})-([\da-f]{16})-[\da-f]{2}$/i);
+      const correlationTrace = String(req.correlationId).replace(/-/g, '').toLowerCase();
+      const traceId = active?.traceId || parent?.[1] || (/^[a-f0-9]{32}$/.test(correlationTrace) ? correlationTrace : crypto.randomBytes(16).toString('hex'));
+      return { correlationId: req.correlationId, trace_id: traceId, span_id: active?.spanId || parent?.[2] || null };
+    },
+    autoLogging: { ignore: (req) => req.url.startsWith('/health') || req.url === '/metrics' },
+  }));
   app.use((req, res, next) => { const end = httpDuration.startTimer(); res.on('finish', () => end({ service: SERVICE, method: req.method, route: req.route?.path || req.path, status: res.statusCode })); next(); });
+  if (env('REQUIRE_INTERNAL_TOKEN', 'false').toLowerCase() === 'true') {
+    app.use((req, _res, next) => {
+      if (req.path === '/health/live' || req.path === '/health/ready') return next();
+      return requireInternal(req, _res, next);
+    });
+  }
   app.get('/health/live', (_q, r) => r.json({ status: 'UP', service: SERVICE }));
   app.get('/health/ready', async (_q, r) => {
-    const checks = { db: 'UP', broker: checkBroker ? (channel ? 'UP' : 'DOWN') : 'N/A' };
+    const checks = { db: 'UP', broker: checkBroker && BROKER_ENABLED ? (channel ? 'UP' : 'DOWN') : 'N/A' };
     if (!db) checks.db = 'N/A'; else try { await pool.query('SELECT 1'); } catch { checks.db = 'DOWN'; }
     const ok = checks.db !== 'DOWN' && checks.broker !== 'DOWN';
     r.status(ok ? 200 : 503).json({ status: ok ? 'UP' : 'DOWN', checks });
   });
-  app.get('/metrics', async (_q, r) => { r.set('Content-Type', client.register.contentType); r.end(await client.register.metrics()); });
+  const metricsAuth = env('METRICS_REQUIRE_INTERNAL_TOKEN', 'false').toLowerCase() === 'true'
+    ? requireInternal : (_req, _res, next) => next();
+  app.get('/metrics', metricsAuth, async (_q, r) => { r.set('Content-Type', client.register.contentType); r.end(await client.register.metrics()); });
   routes(app);
   app.use((_q, _r, next) => next(new HttpError(404, 'Ruta no encontrada')));
   app.use((err, req, res, _next) => {
@@ -246,13 +288,14 @@ async function start({ port, schema = '', routes, events = {}, jobs = [], checkB
     try { await pool.query(BASE_SCHEMA + schema); break; }
     catch (e) { if (i > 30) throw e; log.warn({ err: e.message }, 'Base de datos no disponible, reintento'); await sleep(2000); }
   }
-  app.listen(port, () => log.info({ port }, `${SERVICE} escuchando`));
-  registerConsul(port);
+  app.listen(listenPort, () => log.info({ port: listenPort }, `${SERVICE} escuchando`));
+  registerConsul(listenPort);
   // El broker se conecta en segundo plano: el servicio atiende HTTP aunque RabbitMQ no esté (los eventos esperan en outbox).
-  if (checkBroker) connectBroker().then(() => { outboxPublisher(); return subscribe(events); }).catch((e) => log.error({ err: e.message }, 'Suscripción falló'));
+  if (checkBroker && BROKER_ENABLED) connectBroker().then(() => { outboxPublisher(); return subscribe(events); }).catch((e) => log.error({ err: e.message }, 'Suscripción falló'));
+  else if (checkBroker) log.warn('RabbitMQ deshabilitado; los eventos permanecerán en outbox');
   for (const j of jobs) setInterval(() => j().catch((e) => log.error({ err: e.message }, 'Job falló')), 15000);
 }
 
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-module.exports = { start, log, pool, tx, addEvent, call, config, requireAuth, requireInternal, HttpError, ah, businessCounter, SERVICE, sleep, env, requiredEnv };
+module.exports = { start, log, pool, tx, addEvent, call, config, requireAuth, requireInternal, HttpError, ah, businessCounter, SERVICE, sleep, env, requiredEnv, loadPem };

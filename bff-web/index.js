@@ -15,6 +15,30 @@ start({
   db: false,
   checkBroker: false,
   routes(app) {
+    // Vista compuesta para el perfil y la organización del usuario autenticado.
+    app.get('/api/v1/vista/mi-organizacion', ah(async (req, res) => {
+      const usuario = await call('usuarios', 'GET', '/usuarios/me', { req });
+      if (usuario.status >= 400) throw new HttpError(usuario.status, usuario.data.error || 'No se pudo consultar el perfil');
+
+      const path = usuario.data.rol === 'restaurante' ? '/restaurantes/mio'
+        : usuario.data.rol === 'fundacion' ? '/fundaciones/mio' : null;
+      let organizacion = null;
+      let aviso = null;
+      if (path) {
+        try {
+          const result = await call('restaurantes', 'GET', path, { req });
+          if (result.status === 404) aviso = 'La organización aún no está registrada';
+          else if (result.status >= 500) aviso = 'Datos de la organización no disponibles en este momento';
+          else if (result.status >= 400) throw new HttpError(result.status, result.data.error || 'No se pudo consultar la organización');
+          else organizacion = result.data;
+        } catch (err) {
+          if (!(err instanceof HttpError) || err.status !== 503) throw err;
+          aviso = 'Datos de la organización no disponibles en este momento';
+        }
+      }
+      res.json({ usuario: usuario.data, organizacion, aviso });
+    }));
+
     // Vista compuesta: detalle de un producto = catálogo + restaurante + disponibilidad en vivo, en paralelo.
     // Si un servicio secundario falla, la pantalla se muestra igual (degradación elegante).
     app.get('/api/v1/vista/excedente/:id', ah(async (req, res) => {
