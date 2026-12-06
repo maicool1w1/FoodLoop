@@ -1,0 +1,18 @@
+groups:
+  - name: foodloop
+    rules:
+      - alert: TasaDeErroresAlta
+        expr: sum by (service) (rate(http_request_duration_seconds_count{status=~"5.."}[5m])) / sum by (service) (rate(http_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Más de 5 % de errores 5xx en {{ $labels.service }}" }
+      - alert: CircuitBreakerAbierto
+        expr: max by (service, target) (circuit_breaker_open) == 1
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Circuito {{ $labels.service }} -> {{ $labels.target }} abierto" }
+      - alert: ServicioCaido
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.instance }} no responde" }
