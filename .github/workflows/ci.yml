@@ -70,7 +70,7 @@ jobs:
           docker compose logs --tail=100
           exit 1
       - name: Run acceptance and security checks
-        run: bash tests/acceptance/run.sh
+        run: ADMIN_EMAIL=admin@foodloop.test ADMIN_PASSWORD=ci-admin-password-only bash tests/acceptance/run.sh
       - name: Validate Render Blueprint syntax
         run: |
           python -m pip install --quiet pyyaml
