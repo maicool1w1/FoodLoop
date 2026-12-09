@@ -1,0 +1,8 @@
+# Los scripts y configuraciones se ejecutan o se montan en contenedores Linux:
+# se guardan y se extraen siempre con LF, también en Windows (core.autocrlf=true los rompería con CRLF).
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.zip binary

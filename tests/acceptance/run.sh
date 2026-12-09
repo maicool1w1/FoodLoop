@@ -56,7 +56,7 @@ K="pa04-$ts"; EI=$(curl -s -XPOST $GW/excedentes -H "$J" -H "Authorization: Bear
 reg "idem$ts@foodloop.co" "Idem" consumidor; TI=$(login "idem$ts@foodloop.co" "$TEST_PASSWORD")
 A1=$(curl -s -XPOST $GW/reservas -H "$J" -H "Authorization: Bearer $TI" -H "Idempotency-Key: $K" -d "{\"excedenteId\":\"$EI\",\"cantidad\":1}" | jq -r .id)
 A2=$(curl -s -XPOST $GW/reservas -H "$J" -H "Authorization: Bearer $TI" -H "Idempotency-Key: $K" -d "{\"excedenteId\":\"$EI\",\"cantidad\":1}" | jq -r .id)
-[ -n "$A1" ] && [ "$A1" = "$A2" ] && ok "misma reserva ($A1)" || fail "duplicada o respuesta inválida (1=$A1, 2=$A2)"
+[ -n "$A1" ] && [ "$A1" != "null" ] && [ "$A1" = "$A2" ] && ok "misma reserva ($A1)" || fail "duplicada o respuesta inválida (1=$A1, 2=$A2)"
 
 echo "== PA-08 Seguridad =="
 S1=$(curl -s -o /dev/null -w "%{http_code}" -XPOST $GW/excedentes -H "$J" -d '{}')
