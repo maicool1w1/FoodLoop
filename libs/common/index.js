@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS outbox (id UUID PRIMARY KEY, type TEXT NOT NULL, payl
 CREATE TABLE IF NOT EXISTS processed_events (event_id UUID PRIMARY KEY, processed_at TIMESTAMPTZ DEFAULT now());`;
 const databaseUrl = env('DATABASE_URL');
 const pool = databaseUrl ? new Pool({ connectionString: databaseUrl, max: Number(env('DB_POOL_MAX', 10)) }) : null;
+// Un PostgreSQL administrado (p. ej. Neon al suspender el cómputo) puede cerrar conexiones inactivas;
+// sin este manejador el evento 'error' del pool tumbaría el proceso. El pool abre otra conexión al siguiente uso.
+if (pool) pool.on('error', (e) => log.warn({ err: e.message }, 'Conexión inactiva a PostgreSQL cerrada'));
 async function tx(fn) {
   const c = await pool.connect();
   try { await c.query('BEGIN'); const r = await fn(c); await c.query('COMMIT'); return r; }
@@ -288,7 +291,10 @@ async function start({ port, schema = '', routes, events = {}, jobs = [], checkB
     try { await pool.query(BASE_SCHEMA + schema); break; }
     catch (e) { if (i > 30) throw e; log.warn({ err: e.message }, 'Base de datos no disponible, reintento'); await sleep(2000); }
   }
-  app.listen(listenPort, () => log.info({ port: listenPort }, `${SERVICE} escuchando`));
+  // HOST opcional: en el contenedor único de Render los servicios core escuchan solo en 127.0.0.1.
+  const host = env('HOST');
+  const onListen = () => log.info({ host: host || '*', port: listenPort }, `${SERVICE} escuchando`);
+  if (host) app.listen(listenPort, host, onListen); else app.listen(listenPort, onListen);
   registerConsul(listenPort);
   // El broker se conecta en segundo plano: el servicio atiende HTTP aunque RabbitMQ no esté (los eventos esperan en outbox).
   if (checkBroker && BROKER_ENABLED) connectBroker().then(() => { outboxPublisher(); return subscribe(events); }).catch((e) => log.error({ err: e.message }, 'Suscripción falló'));

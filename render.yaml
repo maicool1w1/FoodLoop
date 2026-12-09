@@ -1,111 +1,29 @@
-envVarGroups:
-  - name: foodloop-shared
+# Perfil mínimo gratuito, sin Docker: un servicio web Node ejecuta BFF + usuarios + restaurantes
+# con scripts/render-start.js, que también fija el perfil (sin RabbitMQ, Consul ni OpenTelemetry).
+# Las bases de datos están en Neon; ver README.
+services:
+  - type: web
+    name: foodloop-api
+    runtime: node
+    region: ohio
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node scripts/render-start.js
+    healthCheckPath: /health/ready
     envVars:
       - key: INTERNAL_TOKEN
         generateValue: true
       - key: JWT_PUBLIC_KEY_BASE64
         sync: false
-
-services:
-  - type: pserv
-    name: foodloop-usuarios
-    runtime: docker
-    region: ohio
-    plan: 0.5c-512mb
-    dockerfilePath: ./docker/node.Dockerfile
-    dockerContext: .
-    envVars:
-      - fromGroup: foodloop-shared
-      - key: SERVICE_DIR
-        value: services/usuarios
-      - key: SERVICE_NAME
-        value: usuarios
-      - key: PORT
-        value: 10000
-      - key: DATABASE_URL
-        sync: false
       - key: JWT_PRIVATE_KEY_BASE64
+        sync: false
+      - key: USUARIOS_DATABASE_URL
+        sync: false
+      - key: RESTAURANTES_DATABASE_URL
         sync: false
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
-      - key: DB_POOL_MAX
-        value: 3
-      - key: BROKER_ENABLED
-        value: "false"
-      - key: CONSUL_ENABLED
-        value: "false"
-      - key: REQUIRE_INTERNAL_TOKEN
-        value: "true"
-      - key: METRICS_REQUIRE_INTERNAL_TOKEN
-        value: "true"
-      - key: LOG_LEVEL
-        value: info
-
-  - type: pserv
-    name: foodloop-restaurantes
-    runtime: docker
-    region: ohio
-    plan: 0.5c-512mb
-    dockerfilePath: ./docker/node.Dockerfile
-    dockerContext: .
-    envVars:
-      - fromGroup: foodloop-shared
-      - key: SERVICE_DIR
-        value: services/restaurantes
-      - key: SERVICE_NAME
-        value: restaurantes
-      - key: PORT
-        value: 10000
-      - key: DATABASE_URL
-        sync: false
-      - key: DB_POOL_MAX
-        value: 3
-      - key: BROKER_ENABLED
-        value: "false"
-      - key: CONSUL_ENABLED
-        value: "false"
-      - key: REQUIRE_INTERNAL_TOKEN
-        value: "true"
-      - key: METRICS_REQUIRE_INTERNAL_TOKEN
-        value: "true"
-      - key: LOG_LEVEL
-        value: info
-
-  - type: web
-    name: foodloop-bff
-    runtime: docker
-    region: ohio
-    plan: free
-    dockerfilePath: ./docker/node.Dockerfile
-    dockerContext: .
-    healthCheckPath: /health/ready
-    envVars:
-      - fromGroup: foodloop-shared
-      - key: SERVICE_DIR
-        value: bff-web
-      - key: SERVICE_NAME
-        value: bff-web
-      - key: PORT
-        value: 10000
-      - key: BROKER_ENABLED
-        value: "false"
-      - key: CONSUL_ENABLED
-        value: "false"
-      - key: REQUIRE_INTERNAL_TOKEN
-        value: "false"
-      - key: METRICS_REQUIRE_INTERNAL_TOKEN
-        value: "true"
-      - key: SERVICE_URL_USUARIOS
-        fromService:
-          type: pserv
-          name: foodloop-usuarios
-          property: hostport
-      - key: SERVICE_URL_RESTAURANTES
-        fromService:
-          type: pserv
-          name: foodloop-restaurantes
-          property: hostport
       - key: LOG_LEVEL
         value: info

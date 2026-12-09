@@ -3,7 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "description": "FoodLoop - microservicios para redistribución de excedentes alimentarios",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
+    "start": "node scripts/render-start.js",
     "test:acceptance": "bash tests/acceptance/run.sh"
   },
   "dependencies": {

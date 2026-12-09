@@ -85,17 +85,29 @@ Cada servicio expone además `/health/live`, `/health/ready` y `/metrics` (solo 
 
 ## Despliegue mínimo en Render + Neon
 
-`render.yaml` define `foodloop-usuarios` y `foodloop-restaurantes` como servicios privados en Ohio y `foodloop-bff` como servicio web gratuito. El BFF público enruta las llamadas a los dos servicios mediante la red privada; los servicios core no exponen puertos públicos. En este perfil mínimo no se despliega Nginx, así que tampoco aplica el rate limit del gateway local. El BFF gratuito puede tardar cerca de un minuto en reanudarse después de estar inactivo.
+`render.yaml` define **un solo servicio web gratuito**, `foodloop-api` (Ohio), con el runtime Node nativo de Render, **sin Docker**: Render instala las dependencias con `npm ci` (versiones fijadas en `package-lock.json`, Node 22 según `engines`) y ejecuta `scripts/render-start.js`. Ese lanzador inicia tres procesos: `usuarios` (127.0.0.1:5001), `restaurantes` (127.0.0.1:5002) y el BFF en `PORT=10000`, el único puerto público. Abre el BFF solo cuando los dos servicios core responden `/health/ready`, y si cualquier proceso termina detiene los demás para que Render reinicie la instancia completa. Cada servicio conserva su propia base de datos en Neon. En este perfil mínimo no se despliega Nginx, así que tampoco aplica el rate limit del gateway local. El plan gratuito se suspende tras 15 minutos sin tráfico y puede tardar cerca de un minuto en reanudarse.
 
-**Los dos servicios privados son recursos de pago** (plan inicial `0.5c-512mb` cada uno); revisa el precio vigente de Render antes de crear/sincronizar el Blueprint. La base de datos continúa en Neon y su URL se ingresa como variable secreta en Render.
+Pasos en Render: **New → Blueprint**, elegir este repositorio y completar los valores solicitados sin escribirlos en `render.yaml` ni en Git:
 
-En Render, al sincronizar el Blueprint, completa los valores solicitados sin escribirlos en `render.yaml` ni en Git:
+1. `JWT_PRIVATE_KEY_BASE64` y `JWT_PUBLIC_KEY_BASE64`: genera un par nuevo para la nube y codifica cada PEM en Base64; no reutilices una clave publicada o de desarrollo. El lanzador entrega la clave privada solo al proceso `usuarios`.
+2. `USUARIOS_DATABASE_URL` y `RESTAURANTES_DATABASE_URL`: cadenas de conexión Neon (endpoint `-pooler`, región AWS `us-east-2`, la misma de Render Ohio) de `db_usuarios` y `db_restaurantes`. Usa `sslmode=verify-full` en lugar de `sslmode=require`: `pg` ya trata `require` como `verify-full` y advierte que cambiará en su próxima versión mayor.
+3. `ADMIN_EMAIL` y `ADMIN_PASSWORD`: el administrador se crea en el primer arranque y no se sobrescribe después (`ON CONFLICT DO NOTHING`); para cambiar su clave hay que actualizarla en la base de datos.
 
-1. `JWT_PUBLIC_KEY_BASE64` en el grupo `foodloop-shared`, y `JWT_PRIVATE_KEY_BASE64` solo en `foodloop-usuarios`. Genera un par nuevo para la nube y codifica cada PEM en Base64; no reutilices una clave publicada o de desarrollo.
-2. `DATABASE_URL` en cada servicio core con su cadena de conexión Neon correspondiente (`usuarios` y `restaurantes`, con SSL).
-3. `ADMIN_EMAIL` y `ADMIN_PASSWORD` en `foodloop-usuarios`.
+Render genera `INTERNAL_TOKEN`; los servicios core lo exigen en todas sus rutas salvo los health checks. Las tablas se crean al arrancar (`CREATE TABLE IF NOT EXISTS`). El health check de Render consulta el BFF, que no toca la base de datos, así que Neon puede suspender su cómputo cuando no hay tráfico; si Neon cierra una conexión inactiva, el pool la descarta y abre otra. El lanzador fija los valores del perfil (sin RabbitMQ ni Consul, OpenTelemetry desactivado porque no hay colector, `/metrics` protegido con el token interno, `DB_POOL_MAX=3`); una variable definida en Render tiene prioridad.
 
-Render genera `INTERNAL_TOKEN` y lo comparte mediante el grupo de entorno. Los servicios escuchan en `PORT=10000`; el BFF tiene health check HTTP y Render comprueba por TCP los servicios privados. Docker Compose usa health checks de aplicación (`/health/ready`) para los servicios locales. En Render, `/metrics` requiere el token interno y no se publica al navegador.
+Para probar este perfil en local sin Docker: `npm ci` y `npm start` con las mismas variables. Las URL pueden apuntar a un PostgreSQL local; si apuntan a Neon, el arranque crea las tablas y el administrador con las credenciales que uses en ese momento. Docker Compose (perfil completo local y CI) no usa el lanzador y sigue levantando un contenedor por servicio.
+
+### Token de acceso para el docente
+
+`tools/emitir-token-docente.js` firma un JWT con la clave privada de producción, que no está en el repositorio. Por defecto el token tiene rol `admin` (permite, por ejemplo, `GET /api/v1/usuarios`) y vence a los 30 días. Solo el token sale por la salida estándar:
+
+```bash
+JWT_PRIVATE_KEY_BASE64='<PEM privado en Base64>' JWT_PUBLIC_KEY_BASE64='<PEM público en Base64>' node tools/emitir-token-docente.js --dias 30 --nombre "Docente"
+# o con el archivo PEM de la clave privada:
+node tools/emitir-token-docente.js --clave ruta/jwt_private.pem
+```
+
+Si defines `JWT_PUBLIC_KEY_BASE64` con el mismo valor configurado en Render, el script comprueba que las dos claves sean del mismo par antes de imprimir el token. Un token emitido no se puede revocar por separado: para invalidarlo antes de que venza hay que rotar el par de claves en Render. `node tools/emitir-token-docente.js --ayuda` lista las opciones (`--dias`, `--nombre`, `--rol`, `--clave`).
 
 Este Blueprint es intencionalmente un **perfil mínimo de demostración**, no el despliegue completo: desactiva Consul y RabbitMQ, por lo que eventos/outbox quedan pendientes, y las rutas del BFF para los otros siete microservicios no estarán disponibles. Prometheus, Grafana y Loki se ejecutan en el perfil local de Docker Compose; para medir SLI/SLO en la nube hace falta desplegar/configurar un colector y almacenamiento de métricas adicionales.
 
